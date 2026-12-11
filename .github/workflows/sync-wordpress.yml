@@ -1,0 +1,74 @@
+name: Sync WordPress to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - urls.txt
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency: wordpress-pages
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download and save materials
+        run: |
+          download_dir=$(mktemp -d)
+
+          wget --input-file=urls.txt \
+            --page-requisites --convert-links --adjust-extension \
+            --force-directories --no-host-directories \
+            --restrict-file-names=windows \
+            --directory-prefix="$download_dir"
+
+          python3 - "$download_dir" <<'PY'
+          from html import escape
+          from pathlib import Path
+          from sys import argv
+          from urllib.parse import quote
+
+          root = Path(argv[1])
+          links = []
+          for page in sorted(root.rglob("index.html")):
+              directory = page.parent.relative_to(root)
+              if directory != Path("."):
+                  url = quote(directory.as_posix()) + "/"
+                  links.append(f'<li><a href="{url}">{escape(directory.name)}</a></li>')
+
+          if not links:
+              raise SystemExit("No article pages found.")
+
+          (root / "index.html").write_text(
+              '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
+              '<title>教材目錄</title><h1>教材目錄</h1><ul>'
+              + "\n".join(links) + "</ul></html>\n",
+              encoding="utf-8",
+          )
+          PY
+
+          mkdir -p wordpress-snapshot
+          rsync -a --delete "$download_dir/" wordpress-snapshot/
+
+          git add -- wordpress-snapshot
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Sync WordPress pages"
+            git push
+          fi
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: wordpress-snapshot
+
+      - uses: actions/deploy-pages@v4
